@@ -1,0 +1,7 @@
+# Managed by fork-keeper. Schema: https://github.com/jorisdejosselin/fork-keeper/blob/main/schema/fork.schema.json
+upstream: jellyfin/jellyfin-androidtv
+why: 'The skip intro/credits button disappears after a hardcoded 8 seconds and cannot be brought back (upstream issue #4177). Upstream closed the fix (PR #6056) and has no setting for it.'
+follow: release
+consumers:
+  - where: NVIDIA Shield (living room) via Obtainium
+    what: jellyfin-androidtv-release.apk from the release assets

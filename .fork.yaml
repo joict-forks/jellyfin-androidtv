@@ -5,3 +5,7 @@ follow: release
 consumers:
   - where: NVIDIA Shield (living room) via Obtainium
     what: jellyfin-androidtv-release.apk from the release assets
+patches:
+  - file: 0001-keep-the-skip-button-until-the-segment-e.patch
+    why: 'The skip intro/credits button disappeared after 8 seconds and could not be brought back. It now stays for the whole segment (upstream PR #6056 by dodancs); Back hides it, and opening and closing the player controls brings it back.'
+    upstream: https://github.com/jellyfin/jellyfin-androidtv/issues/4177

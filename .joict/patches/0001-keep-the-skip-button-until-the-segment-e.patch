@@ -1,0 +1,369 @@
+From: fork-keeper
+Subject: [PATCH] Keep the skip button until the segment ends
+
+The skip intro/credits button disappeared after 8 seconds and could not be brought back. It now stays for the whole segment (upstream PR #6056 by dodancs); Back hides it, and opening and closing the player controls brings it back.
+---
+diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/playback/CustomPlaybackOverlayFragment.java b/app/src/main/java/org/jellyfin/androidtv/ui/playback/CustomPlaybackOverlayFragment.java
+index a362e9a4435..47ec721e903 100644
+--- a/app/src/main/java/org/jellyfin/androidtv/ui/playback/CustomPlaybackOverlayFragment.java
++++ b/app/src/main/java/org/jellyfin/androidtv/ui/playback/CustomPlaybackOverlayFragment.java
+@@ -482,18 +482,19 @@ public boolean onKey(View v, int keyCode, KeyEvent event) {
+                     leanbackOverlayFragment.hideOverlay();
+                 }
+ 
+-                if (binding.skipOverlay.getVisible()) {
++                Long skipTarget = binding.skipOverlay.getTargetPositionMs();
++                if (skipTarget != null) {
+                     // Hide without doing anything
+                     if (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_BUTTON_B || keyCode == KeyEvent.KEYCODE_ESCAPE) {
+-                        clearSkipOverlay();
++                        binding.skipOverlay.dismiss();
+                         return true;
+                     }
+ 
+                     // Hide with seek
+                     if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER) {
+-                        playbackControllerContainer.getValue().getPlaybackController().seek(binding.skipOverlay.getTargetPositionMs(), true);
++                        binding.skipOverlay.dismiss();
++                        playbackControllerContainer.getValue().getPlaybackController().seek(skipTarget, true);
+                         leanbackOverlayFragment.setShouldShowOverlay(false);
+-                        if (binding != null) clearSkipOverlay();
+                         return true;
+                     }
+                 }
+@@ -1275,10 +1276,6 @@ public void updateDisplay() {
+         }
+     }
+ 
+-    public void clearSkipOverlay() {
+-        binding.skipOverlay.setTargetPositionMs(null);
+-    }
+-
+     private void prepareChapterAdapter() {
+         BaseItemDto item = playbackControllerContainer.getValue().getPlaybackController().getCurrentlyPlayingItem();
+         List<ChapterInfo> chapters = item.getChapters();
+diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/playback/CustomPlaybackOverlayFragmentHelper.kt b/app/src/main/java/org/jellyfin/androidtv/ui/playback/CustomPlaybackOverlayFragmentHelper.kt
+index e9d38f35660..63257c9b7d5 100644
+--- a/app/src/main/java/org/jellyfin/androidtv/ui/playback/CustomPlaybackOverlayFragmentHelper.kt
++++ b/app/src/main/java/org/jellyfin/androidtv/ui/playback/CustomPlaybackOverlayFragmentHelper.kt
+@@ -194,6 +194,6 @@ fun CustomPlaybackOverlayFragment.recordProgram(program: BaseItemDto, isSeries:
+ 	}
+ }
+ 
+-fun CustomPlaybackOverlayFragment.askToSkip(position: Duration) {
+-	binding.skipOverlay.targetPosition = position
++fun CustomPlaybackOverlayFragment.setSkipSegments(segments: List<OpenEndRange<Duration>>) {
++	binding.skipOverlay.setSegments(segments)
+ }
+diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/playback/PlaybackControllerHelper.kt b/app/src/main/java/org/jellyfin/androidtv/ui/playback/PlaybackControllerHelper.kt
+index 2f3dcbec624..82c319e983e 100644
+--- a/app/src/main/java/org/jellyfin/androidtv/ui/playback/PlaybackControllerHelper.kt
++++ b/app/src/main/java/org/jellyfin/androidtv/ui/playback/PlaybackControllerHelper.kt
+@@ -176,27 +176,29 @@ fun PlaybackController.applyMediaSegments(
+ 	item: BaseItemDto,
+ 	callback: () -> Unit,
+ ) {
+-	val mediaSegmentRepository by fragment.inject<MediaSegmentRepository>()
++	val playbackFragment = fragment ?: return
++	val mediaSegmentRepository by playbackFragment.inject<MediaSegmentRepository>()
+ 
+-	fragment?.viewLifecycleOwnerLiveData?.value?.lifecycleScope?.launch {
+-		fragment?.clearSkipOverlay()
++	playbackFragment.viewLifecycleOwnerLiveData.value?.lifecycleScope?.launch {
++		playbackFragment.setSkipSegments(emptyList())
+ 		val mediaSegments = runCatching {
+ 			mediaSegmentRepository.getSegmentsForItem(item)
+ 		}.getOrNull().orEmpty()
+ 
+ 		ensureActive()
+-		// Playback may have ended while the media segments were loading
+-		if (!hasFragment()) return@launch
+-
+-		for (mediaSegment in mediaSegments) {
+-			val action = mediaSegmentRepository.getMediaSegmentAction(mediaSegment)
+-
+-			when (action) {
+-				MediaSegmentAction.SKIP -> addSkipAction(mediaSegment)
+-				MediaSegmentAction.ASK_TO_SKIP -> addAskToSkipAction(mediaSegment)
+-				MediaSegmentAction.NOTHING -> Unit
++		// Playback may have moved on while the media segments were loading
++		if (fragment !== playbackFragment || currentlyPlayingItem?.id != item.id) return@launch
++
++		val skipSegments = buildList {
++			for (mediaSegment in mediaSegments) {
++				when (mediaSegmentRepository.getMediaSegmentAction(mediaSegment)) {
++					MediaSegmentAction.SKIP -> addSkipAction(mediaSegment)
++					MediaSegmentAction.ASK_TO_SKIP -> add(mediaSegment.start..<mediaSegment.end)
++					MediaSegmentAction.NOTHING -> Unit
++				}
+ 			}
+ 		}
++		playbackFragment.setSkipSegments(skipSegments)
+ 
+ 		callback()
+ 	}
+@@ -218,15 +220,3 @@ private fun PlaybackController.addSkipAction(mediaSegment: MediaSegmentDto) {
+ 		.setDeleteAfterDelivery(false)
+ 		.send()
+ }
+-
+-@OptIn(UnstableApi::class)
+-private fun PlaybackController.addAskToSkipAction(mediaSegment: MediaSegmentDto) {
+-	mVideoManager.mExoPlayer
+-		.createMessage { _, _ ->
+-			fragment?.askToSkip(mediaSegment.end)
+-		}
+-		// Segments at position 0 will never be hit by ExoPlayer so we need to add a minimum value
+-		.setPosition(mediaSegment.start.inWholeMilliseconds.coerceAtLeast(1))
+-		.setDeleteAfterDelivery(false)
+-		.send()
+-}
+diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/playback/overlay/SkipOverlayView.kt b/app/src/main/java/org/jellyfin/androidtv/ui/playback/overlay/SkipOverlayView.kt
+index dc2da85f067..59d44c59201 100644
+--- a/app/src/main/java/org/jellyfin/androidtv/ui/playback/overlay/SkipOverlayView.kt
++++ b/app/src/main/java/org/jellyfin/androidtv/ui/playback/overlay/SkipOverlayView.kt
+@@ -12,11 +12,6 @@ import androidx.compose.foundation.layout.Row
+ import androidx.compose.foundation.layout.padding
+ import androidx.compose.foundation.shape.RoundedCornerShape
+ import androidx.compose.runtime.Composable
+-import androidx.compose.runtime.LaunchedEffect
+-import androidx.compose.runtime.collectAsState
+-import androidx.compose.runtime.derivedStateOf
+-import androidx.compose.runtime.getValue
+-import androidx.compose.runtime.remember
+ import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.draw.clip
+@@ -27,12 +22,9 @@ import androidx.compose.ui.res.stringResource
+ import androidx.compose.ui.res.vectorResource
+ import androidx.compose.ui.unit.dp
+ import androidx.compose.ui.unit.sp
+-import kotlinx.coroutines.delay
+-import kotlinx.coroutines.flow.MutableStateFlow
+ import org.jellyfin.androidtv.R
+ import org.jellyfin.androidtv.ui.base.Icon
+ import org.jellyfin.androidtv.ui.base.Text
+-import org.jellyfin.androidtv.ui.playback.segment.MediaSegmentRepository
+ import kotlin.time.Duration
+ import kotlin.time.Duration.Companion.milliseconds
+ 
+@@ -74,65 +66,25 @@ class SkipOverlayView @JvmOverloads constructor(
+ 	attrs: AttributeSet? = null,
+ 	defStyle: Int = 0
+ ) : AbstractComposeView(context, attrs, defStyle) {
+-	private val _currentPosition = MutableStateFlow(Duration.ZERO)
+-	private val _targetPosition = MutableStateFlow<Duration?>(null)
+-	private val _skipUiEnabled = MutableStateFlow(true)
++	private val prompt = SkipPrompt()
+ 
+-	var currentPosition: Duration
+-		get() = _currentPosition.value
+-		set(value) {
+-			_currentPosition.value = value
+-		}
+-
+-	var currentPositionMs: Long
+-		get() = _currentPosition.value.inWholeMilliseconds
+-		set(value) {
+-			_currentPosition.value = value.milliseconds
+-		}
+-
+-	var targetPosition: Duration?
+-		get() = _targetPosition.value
++	var skipUiEnabled: Boolean
++		get() = prompt.enabled
+ 		set(value) {
+-			_targetPosition.value = value
++			prompt.enabled = value
+ 		}
+ 
+-	var targetPositionMs: Long?
+-		get() = _targetPosition.value?.inWholeMilliseconds
+-		set(value) {
+-			_targetPosition.value = value?.milliseconds
+-		}
++	val targetPositionMs: Long?
++		get() = prompt.visibleTarget?.inWholeMilliseconds
+ 
+-	var skipUiEnabled: Boolean
+-		get() = _skipUiEnabled.value
+-		set(value) {
+-			_skipUiEnabled.value = value
+-		}
++	fun setSegments(segments: List<OpenEndRange<Duration>>) = prompt.setSegments(segments)
+ 
+-	val visible: Boolean
+-		get() {
+-			val enabled = _skipUiEnabled.value
+-			val targetPosition = _targetPosition.value
+-			val currentPosition = _currentPosition.value
++	fun setCurrentPositionMs(positionMs: Long) = prompt.setPosition(positionMs.milliseconds)
+ 
+-			return enabled && targetPosition != null && currentPosition <= (targetPosition - MediaSegmentRepository.SkipMinDuration)
+-		}
++	fun dismiss() = prompt.dismiss()
+ 
+ 	@Composable
+ 	override fun Content() {
+-		val skipUiEnabled by _skipUiEnabled.collectAsState()
+-		val currentPosition by _currentPosition.collectAsState()
+-		val targetPosition by _targetPosition.collectAsState()
+-
+-		val visible by remember(skipUiEnabled, currentPosition, targetPosition) {
+-			derivedStateOf { visible }
+-		}
+-
+-		// Auto hide
+-		LaunchedEffect(skipUiEnabled, targetPosition) {
+-			delay(MediaSegmentRepository.AskToSkipAutoHideDuration)
+-			_targetPosition.value = null
+-		}
+-
+-		SkipOverlayComposable(visible)
++		SkipOverlayComposable(targetPositionMs != null)
+ 	}
+ }
+diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/playback/overlay/SkipPrompt.kt b/app/src/main/java/org/jellyfin/androidtv/ui/playback/overlay/SkipPrompt.kt
+new file mode 100644
+index 00000000000..02c02025b64
+--- /dev/null
++++ b/app/src/main/java/org/jellyfin/androidtv/ui/playback/overlay/SkipPrompt.kt
+@@ -0,0 +1,52 @@
++package org.jellyfin.androidtv.ui.playback.overlay
++
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.setValue
++import kotlin.time.Duration
++
++/**
++ * Decides when the "ask to skip" prompt is shown: for as long as playback is inside a segment. A dismissed prompt stays
++ * hidden until playback enters another segment, or until the prompt is enabled again because the player controls closed.
++ */
++class SkipPrompt {
++	private var segments = emptyList<OpenEndRange<Duration>>()
++	private var activeSegment: OpenEndRange<Duration>? = null
++	private var target by mutableStateOf<Duration?>(null)
++	private var _enabled by mutableStateOf(true)
++
++	/**
++	 * Whether the prompt may be shown, false while the player controls or another panel are open.
++	 */
++	var enabled: Boolean
++		get() = _enabled
++		set(value) {
++			// Closing the controls brings a dismissed prompt back
++			if (value && !_enabled) target = activeSegment?.endExclusive
++			_enabled = value
++		}
++
++	/**
++	 * The position to skip to, or null when the prompt is hidden.
++	 */
++	val visibleTarget: Duration?
++		get() = if (_enabled) target else null
++
++	fun setSegments(segments: List<OpenEndRange<Duration>>) {
++		this.segments = segments.sortedBy { it.start }
++		activeSegment = null
++		target = null
++	}
++
++	fun setPosition(position: Duration) {
++		val segment = segments.lastOrNull { position in it }
++		if (segment == activeSegment) return
++
++		activeSegment = segment
++		target = segment?.endExclusive
++	}
++
++	fun dismiss() {
++		target = null
++	}
++}
+diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/playback/segment/MediaSegmentRepository.kt b/app/src/main/java/org/jellyfin/androidtv/ui/playback/segment/MediaSegmentRepository.kt
+index e0053d96c5d..87d4ce980b0 100644
+--- a/app/src/main/java/org/jellyfin/androidtv/ui/playback/segment/MediaSegmentRepository.kt
++++ b/app/src/main/java/org/jellyfin/androidtv/ui/playback/segment/MediaSegmentRepository.kt
+@@ -33,11 +33,6 @@ interface MediaSegmentRepository {
+ 		 * The minimum duration for a media segment to allow the [MediaSegmentAction.ASK_TO_SKIP] action.
+ 		 */
+ 		val AskToSkipMinDuration = 3.seconds
+-
+-		/**
+-		 * The duration to wait before automatically hiding the "ask to skip" UI.
+-		 */
+-		val AskToSkipAutoHideDuration = 8.seconds
+ 	}
+ 
+ 	fun getDefaultSegmentTypeAction(type: MediaSegmentType): MediaSegmentAction
+diff --git a/app/src/test/kotlin/ui/playback/overlay/SkipPromptTests.kt b/app/src/test/kotlin/ui/playback/overlay/SkipPromptTests.kt
+new file mode 100644
+index 00000000000..8ec50400b66
+--- /dev/null
++++ b/app/src/test/kotlin/ui/playback/overlay/SkipPromptTests.kt
+@@ -0,0 +1,64 @@
++package org.jellyfin.androidtv.ui.playback.overlay
++
++import io.kotest.core.spec.style.FunSpec
++import io.kotest.matchers.shouldBe
++import kotlin.time.Duration.Companion.seconds
++
++class SkipPromptTests : FunSpec({
++	fun prompt() = SkipPrompt().apply { setSegments(listOf(100.seconds..<120.seconds, 10.seconds..<70.seconds)) }
++
++	test("SkipPrompt is shown for the whole segment only") {
++		val prompt = prompt()
++		prompt.setPosition(9.seconds)
++		prompt.visibleTarget shouldBe null
++		for (position in listOf(10, 30, 69)) {
++			prompt.setPosition(position.seconds)
++			prompt.visibleTarget shouldBe 70.seconds
++		}
++		prompt.setPosition(70.seconds)
++		prompt.visibleTarget shouldBe null
++	}
++
++	test("SkipPrompt is shown when seeking into the middle of a segment") {
++		val prompt = prompt()
++		prompt.setPosition(110.seconds)
++		prompt.visibleTarget shouldBe 120.seconds
++	}
++
++	test("SkipPrompt stays dismissed until the next segment") {
++		val prompt = prompt()
++		prompt.setPosition(20.seconds)
++		prompt.dismiss()
++		prompt.setPosition(30.seconds)
++		prompt.visibleTarget shouldBe null
++		prompt.setPosition(100.seconds)
++		prompt.visibleTarget shouldBe 120.seconds
++	}
++
++	test("SkipPrompt comes back after opening and closing the controls") {
++		val prompt = prompt()
++		prompt.setPosition(20.seconds)
++		prompt.dismiss()
++		prompt.enabled = false
++		prompt.visibleTarget shouldBe null
++		prompt.enabled = true
++		prompt.visibleTarget shouldBe 70.seconds
++	}
++
++	test("SkipPrompt does not come back when it was already enabled") {
++		val prompt = prompt()
++		prompt.setPosition(20.seconds)
++		prompt.dismiss()
++		prompt.enabled = true
++		prompt.visibleTarget shouldBe null
++	}
++
++	test("SkipPrompt does not come back outside a segment") {
++		val prompt = prompt()
++		prompt.setPosition(20.seconds)
++		prompt.enabled = false
++		prompt.setPosition(80.seconds)
++		prompt.enabled = true
++		prompt.visibleTarget shouldBe null
++	}
++})

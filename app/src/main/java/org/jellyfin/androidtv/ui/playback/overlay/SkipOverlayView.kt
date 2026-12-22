@@ -12,9 +12,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -69,34 +66,22 @@ class SkipOverlayView @JvmOverloads constructor(
 	attrs: AttributeSet? = null,
 	defStyle: Int = 0
 ) : AbstractComposeView(context, attrs, defStyle) {
-	private var segments = emptyList<OpenEndRange<Duration>>()
-	private var activeSegment: OpenEndRange<Duration>? = null
-	private var targetPosition by mutableStateOf<Duration?>(null)
+	private val prompt = SkipPrompt()
 
-	var skipUiEnabled by mutableStateOf(true)
+	var skipUiEnabled: Boolean
+		get() = prompt.enabled
+		set(value) {
+			prompt.enabled = value
+		}
 
 	val targetPositionMs: Long?
-		get() = if (skipUiEnabled) targetPosition?.inWholeMilliseconds else null
+		get() = prompt.visibleTarget?.inWholeMilliseconds
 
-	fun setSegments(segments: List<OpenEndRange<Duration>>) {
-		this.segments = segments.sortedBy { it.start }
-		activeSegment = null
-		targetPosition = null
-	}
+	fun setSegments(segments: List<OpenEndRange<Duration>>) = prompt.setSegments(segments)
 
-	fun setCurrentPositionMs(positionMs: Long) {
-		val position = positionMs.milliseconds
-		val segment = segments.lastOrNull { position in it }
-		// Keep a dismissed prompt hidden until playback leaves the segment.
-		if (segment == activeSegment) return
+	fun setCurrentPositionMs(positionMs: Long) = prompt.setPosition(positionMs.milliseconds)
 
-		activeSegment = segment
-		targetPosition = segment?.endExclusive
-	}
-
-	fun dismiss() {
-		targetPosition = null
-	}
+	fun dismiss() = prompt.dismiss()
 
 	@Composable
 	override fun Content() {
